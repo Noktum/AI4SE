@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from repo_map.cli import main
 
 FIXTURE = Path(__file__).parent / "fixtures" / "tiny_pkg"
@@ -84,3 +86,12 @@ def test_unknown_symbol(capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "unknown symbol: tiny_pkg.missing" in captured.err
+
+
+def test_root_must_be_directory(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["definition", "tiny_pkg.public_api", "--root", str(FIXTURE / "a.py")])
+    assert exit_info.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "usage" in captured.err

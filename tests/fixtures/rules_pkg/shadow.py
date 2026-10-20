@@ -12,3 +12,13 @@ def assignment_shadow():
 
 def attribute_shadow(obj):
     return obj.method()
+
+
+def lambda_shadow():
+    callback = lambda leaf: leaf()
+    return callback()
+
+
+def lambda_call():
+    callback = lambda: leaf()
+    return callback()

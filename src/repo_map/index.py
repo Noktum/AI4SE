@@ -38,6 +38,7 @@ class RawCall:
     file: str
     line: int
     scope: str
+    shadowed: frozenset[str] = frozenset()
 
 
 def iter_python_files(root: Path) -> Iterator[Path]:
@@ -130,6 +131,7 @@ class RepoIndex:
         self._scope_params: dict[str, set[str]] = {}
         self._patched_attributes: dict[str, set[tuple[str, ...]]] = {}
         self._modules: set[str] = set()
+        self._package_names: set[str] = set()
         self._module_is_package: dict[str, bool] = {}
         self._module_by_file: dict[str, str] = {}
         self._imports: list[Import] = []
@@ -143,9 +145,14 @@ class RepoIndex:
     @classmethod
     def build(cls, root: Path) -> "RepoIndex":
         index = cls(root)
+        index._package_names.add(root.name)
         for path in iter_python_files(root):
             module = module_name(root, path)
             file = relative_file(root, path)
+            current = root.name
+            for part in path.relative_to(root).parts[:-1]:
+                current = f"{current}.{part}"
+                index._package_names.add(current)
             index._modules.add(module)
             index._module_is_package[module] = path.name == "__init__.py"
             index._module_by_file[file] = module
@@ -171,13 +178,21 @@ class RepoIndex:
                 symbol.qualified_name.rsplit(".", 1)[-1]
             ] = symbol.qualified_name
 
-    def _collect(self, node: Node, scope: str, file: str) -> None:
+    def _collect(
+        self,
+        node: Node,
+        scope: str,
+        file: str,
+        shadowed: frozenset[str] = frozenset(),
+    ) -> None:
         for child in node.named_children:
-            if child.type == "decorated_definition":
+            if child.type == "lambda":
+                self._collect_lambda(child, scope, file, shadowed)
+            elif child.type == "decorated_definition":
                 definition = self._decorated_definition(child)
                 for sibling in child.named_children:
                     if not _same_node(sibling, definition):
-                        self._collect(sibling, scope, file)
+                        self._collect(sibling, scope, file, shadowed)
                 if definition is not None:
                     self._collect_definition(definition, scope, file)
             elif child.type in ("function_definition", "class_definition"):
@@ -190,21 +205,52 @@ class RepoIndex:
                     if left is not None:
                         chain = _chain(left)
                         if chain is not None and len(chain) > 1:
-                            self._patched_attributes.setdefault(scope, set()).add(tuple(chain))
+                            self._add_patched(scope, tuple(chain))
                 if child.type == "call":
-                    function = child.child_by_field_name("function")
-                    self._raw_calls.append(
-                        RawCall(
-                            expression=node_text(function)
-                            if function is not None
-                            else node_text(child),
-                            parts=_chain(function) if function is not None else None,
-                            file=file,
-                            line=line_of(child),
-                            scope=scope,
-                        )
-                    )
-                self._collect(child, scope, file)
+                    self._record_call(child, scope, file, shadowed)
+                self._collect(child, scope, file, shadowed)
+
+    def _record_call(self, node: Node, scope: str, file: str, shadowed: frozenset[str]) -> None:
+        function = node.child_by_field_name("function")
+        self._raw_calls.append(
+            RawCall(
+                expression=node_text(function) if function is not None else node_text(node),
+                parts=_chain(function) if function is not None else None,
+                file=file,
+                line=line_of(node),
+                scope=scope,
+                shadowed=shadowed,
+            )
+        )
+
+    def _collect_lambda(self, node: Node, scope: str, file: str, shadowed: frozenset[str]) -> None:
+        parameters = node.child_by_field_name("parameters")
+        params = frozenset(_parameter_names(parameters))
+        body = node.child_by_field_name("body")
+        for child in node.named_children:
+            if body is not None and _same_node(child, body):
+                if child.type == "lambda":
+                    self._collect_lambda(child, scope, file, shadowed | params)
+                    continue
+                if child.type == "call":
+                    self._record_call(child, scope, file, shadowed | params)
+                self._collect(child, scope, file, shadowed | params)
+            else:
+                self._collect(child, scope, file, shadowed)
+
+    def _module_scope(self, scope: str) -> str:
+        current = scope
+        while self._scope_parent.get(current) is not None:
+            parent = self._scope_parent[current]
+            assert parent is not None
+            current = parent
+        return current
+
+    def _add_patched(self, scope: str, chain: tuple[str, ...]) -> None:
+        self._patched_attributes.setdefault(scope, set()).add(chain)
+        module_scope = self._module_scope(scope)
+        if module_scope != scope:
+            self._patched_attributes.setdefault(module_scope, set()).add(chain)
 
     @staticmethod
     def _decorated_definition(node: Node) -> Node | None:
@@ -349,20 +395,23 @@ class RepoIndex:
         base = ".".join(parts)
         return f"{base}.{rest}" if rest else base
 
+    def _is_module_name(self, name: str) -> bool:
+        return name in self._modules or name in self._package_names
+
     def _resolve_import(self, import_: Import, current_module: str) -> Target | None:
         if import_.name is None:
             module = import_.module
-            if module in self._modules:
+            if self._is_module_name(module):
                 if import_.has_alias:
                     return Target("module", module)
                 top = module.split(".")[0]
-                if top in self._modules:
+                if self._is_module_name(top):
                     return Target("module", top)
                 return Target("external", top)
             return Target("external", module if import_.has_alias else module.split(".")[0])
 
         absolute = self._absolute_module(current_module, import_.module)
-        if absolute in self._modules:
+        if self._is_module_name(absolute):
             return self._resolve_attr(absolute, import_.name)
         if absolute:
             return Target("external", f"{absolute}.{import_.name}")
@@ -390,9 +439,11 @@ class RepoIndex:
 
     def _resolve_attr(self, module: str, attr: str) -> Target | None:
         full = f"{module}.{attr}"
-        if full in self._modules:
+        if self._is_module_name(full):
             return Target("module", full)
-        return self._resolve_binding(module, attr)
+        if module in self._modules:
+            return self._resolve_binding(module, attr)
+        return None
 
     def resolve(self, name: str) -> str | None:
         """Canonical qualified name for a query name, following imports and re-exports.
@@ -409,9 +460,11 @@ class RepoIndex:
         for part in parts[1:]:
             if kind == "module":
                 full = f"{current}.{part}"
-                if full in self._modules:
+                if self._is_module_name(full):
                     current = full
                     continue
+                if current not in self._modules:
+                    return None
                 target = self._resolve_binding(current, part)
                 if target is None or target.kind == "external":
                     return None
@@ -426,7 +479,7 @@ class RepoIndex:
                 current = full
             else:
                 return None
-        return current
+        return current if current in self._symbols else None
 
     def _lookup_name(self, scope: str, name: str) -> Target | None:
         current: str | None = scope
@@ -503,9 +556,12 @@ class RepoIndex:
         parts = raw.parts
         if not parts:
             return site("unresolved", reason="dynamic receiver")
+        first = parts[0]
+        if first in raw.shadowed:
+            reason = "local variable" if len(parts) == 1 else "dynamic receiver"
+            return site("unresolved", reason=reason)
         if self._is_patched(raw.scope, parts):
             return site("unresolved", reason="monkey patched")
-        first = parts[0]
         if first == "self":
             class_name = self._self_class(raw.scope)
             if class_name is not None and len(parts) == 2:
@@ -537,7 +593,7 @@ class RepoIndex:
         for index, attr in enumerate(parts[1:], start=1):
             if kind == "module":
                 full = f"{current}.{attr}"
-                if full in self._modules:
+                if self._is_module_name(full):
                     current = full
                     continue
                 found = self._resolve_binding(current, attr)

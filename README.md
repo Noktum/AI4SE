@@ -21,7 +21,7 @@ work/
 
 ## Запросы
 
-Во всех примерах `--root ../fastapi/fastapi`.
+Пример на FastAPI:
 
 ```bash
 uv run repo-map definition fastapi.FastAPI --root ../fastapi/fastapi
@@ -39,12 +39,80 @@ uv run repo-map definition fastapi.FastAPI --root ../fastapi/fastapi
 }
 ```
 
+Компактные примеры остальных запросов на fixture `tests/fixtures/tiny_pkg` (для FastAPI
+используются те же команды с `--root ../fastapi/fastapi`):
+
 ```bash
-uv run repo-map references fastapi.openapi.utils.get_openapi --root ../fastapi/fastapi
-uv run repo-map callers    fastapi.openapi.utils.get_openapi --root ../fastapi/fastapi
-uv run repo-map callees    fastapi.applications.FastAPI.openapi --root ../fastapi/fastapi
-uv run repo-map path fastapi.applications.FastAPI.openapi \
-    fastapi.openapi.utils.get_openapi_path --root ../fastapi/fastapi
+uv run repo-map references tiny_pkg.b.helper --root tests/fixtures/tiny_pkg
+```
+
+```json
+{
+  "query": "references",
+  "input": "tiny_pkg.b.helper",
+  "symbol": "tiny_pkg.b.helper",
+  "results": [
+    {"kind": "import", "file": "tiny_pkg/a.py", "line": 4, "scope": "tiny_pkg.a"},
+    {"kind": "call", "file": "tiny_pkg/a.py", "line": 8, "scope": "tiny_pkg.a.public_api"},
+    {"kind": "call", "file": "tiny_pkg/b.py", "line": 11, "scope": "tiny_pkg.b.Formatter.format"}
+  ]
+}
+```
+
+```bash
+uv run repo-map callers tiny_pkg.b.helper --root tests/fixtures/tiny_pkg
+```
+
+```json
+{
+  "query": "callers",
+  "input": "tiny_pkg.b.helper",
+  "symbol": "tiny_pkg.b.helper",
+  "results": [
+    {"qualified_name": "tiny_pkg.a.public_api", "kind": "function",
+     "file": "tiny_pkg/a.py", "line": 7, "async": false},
+    {"qualified_name": "tiny_pkg.b.Formatter.format", "kind": "method",
+     "file": "tiny_pkg/b.py", "line": 10, "async": false}
+  ]
+}
+```
+
+```bash
+uv run repo-map callees tiny_pkg.a.render --root tests/fixtures/tiny_pkg
+```
+
+```json
+{
+  "query": "callees",
+  "input": "tiny_pkg.a.render",
+  "symbol": "tiny_pkg.a.render",
+  "results": [
+    {"qualified_name": "tiny_pkg.b.Formatter", "kind": "class",
+     "file": "tiny_pkg/b.py", "line": 9, "async": false}
+  ],
+  "external": [
+    {"expression": "json.dumps", "target": "json.dumps",
+     "file": "tiny_pkg/a.py", "line": 13}
+  ],
+  "unresolved": [
+    {"expression": "formatter.format", "file": "tiny_pkg/a.py", "line": 13,
+     "reason": "local variable"}
+  ]
+}
+```
+
+```bash
+uv run repo-map path tiny_pkg.public_api tiny_pkg.b.normalize \
+    --root tests/fixtures/tiny_pkg
+```
+
+```json
+{
+  "query": "path",
+  "source": "tiny_pkg.a.public_api",
+  "target": "tiny_pkg.b.normalize",
+  "path": ["tiny_pkg.a.public_api", "tiny_pkg.b.helper", "tiny_pkg.b.normalize"]
+}
 ```
 
 `references` возвращает импорты (`kind: import`) и разрешенные вызовы (`kind: call`);
@@ -56,7 +124,8 @@ uv run repo-map path fastapi.applications.FastAPI.openapi \
 Формат полностью соответствует условию: дополнительные поля не добавлялись.
 Имена в ответе всегда canonical (по месту определения), даже если запрос использовал
 alias или re-export. Причина unresolved (`reason`) — короткая строка: `local variable`,
-`dynamic receiver`, `not defined in class`, `unknown name`, `module is not callable`.
+`dynamic receiver`, `not defined in class`, `unknown name`, `module is not callable`,
+`monkey patched`.
 
 ## Проверки
 
@@ -67,6 +136,7 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-Свои тесты лежат в `tests/test_rules.py` и `tests/test_fixture_queries.py`; fixture
+Свои тесты лежат в `tests/test_rules.py` и `tests/test_fix_queries.py`; fixture
 `tests/fixtures/rules_pkg/` покрывает обязательные правила разрешения имен и случаи,
-которые должны остаться unresolved.
+которые должны остаться unresolved. `tests/fixtures/ns_pkg/` проверяет импорты в пакете
+без `__init__.py`.
