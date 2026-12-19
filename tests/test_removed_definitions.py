@@ -41,12 +41,7 @@ def removed_repo(tmp_path: Path) -> tuple[Path, str, str]:
     git(tmp_path, "commit", "--quiet", "--no-gpg-sign", "-m", "base")
     base = git(tmp_path, "rev-parse", "HEAD")
     tools.write_text(
-        "def caller():\n"
-        "    return 0\n"
-        "\n"
-        "\n"
-        "def stable():\n"
-        "    return 2\n",
+        "def caller():\n    return 0\n\n\ndef stable():\n    return 2\n",
         encoding="utf-8",
     )
     git(tmp_path, "add", "pkg")
@@ -60,9 +55,7 @@ def test_removed_definition_uses_base_graph_and_source(
 ) -> None:
     package, base, head = removed_repo
     data = build_impact_report(package, base, head)
-    nodes = {
-        (node["qualified_name"], node["revision"]): node for node in data["nodes"]
-    }
+    nodes = {(node["qualified_name"], node["revision"]): node for node in data["nodes"]}
     removed = nodes[("pkg.tools.old_helper", "base")]
     assert (removed["change"], removed["depth"], removed["file"]) == (
         "removed",

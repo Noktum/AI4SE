@@ -30,7 +30,7 @@ def _node_card(node: dict[str, Any], base: str, head: str) -> str:
         f'<span class="node-status">{change}</span>'
         f'<span class="node-name">{qname}</span>'
         f'<span class="node-meta">{file_name}:{node["line"]} · {node["revision"]} '
-        f"<code>{html.escape(commit[:12])}</code></span>"
+        f"<code>{html.escape(commit)}</code></span>"
         f"</button>"
     )
 

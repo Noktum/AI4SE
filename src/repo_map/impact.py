@@ -246,6 +246,14 @@ def build_impact_report(root: Path, base_revision: str, head_revision: str) -> d
             changed_ids.append(node_id)
             existing_key[("head", ref.key)] = node_id
 
+    for ref in base_view.refs:
+        if ref.key in head_view.by_key:
+            continue
+        if ref.key in affected_base or ref.symbol.file in diff.deleted_files:
+            node_id = add_node(ref, "removed", 0, ref.symbol.line)
+            changed_ids.append(node_id)
+            existing_key[("base", ref.key)] = node_id
+
     for node_id in sorted(
         changed_ids, key=lambda item: (nodes_by_id[item].depth, nodes_by_id[item].id)
     ):

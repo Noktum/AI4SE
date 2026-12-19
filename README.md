@@ -130,14 +130,26 @@ alias или re-export. Причина unresolved (`reason`) — коротка�
 ## Impact-отчёт
 
 Команда `impact` сравнивает два коммита Git и показывает изменения определений пакета
-вместе с вызывающими их функциями (глубина 1 и 2 по приближенному call graph):
+вместе с вызывающими их функциями (глубина 1 и 2 по приближенному call graph).
+
+Отчёт для публичной проверки PR #14463 (`get_openapi_path`):
 
 ```bash
 uv run repo-map impact \
     --root ../fastapi/fastapi \
     --base 6ab68c62b86c5d222659a37cb2abbd4a52136a94 \
     --head 08dad5c69fbeac83616226b4d56b6c79b8683767 \
-    --html /tmp/fastapi-impact.html
+    --html /tmp/fastapi-14463-impact.html
+```
+
+Отчёт для публичной проверки PR #16076 (удалённая `get_flat_dependant`):
+
+```bash
+uv run repo-map impact \
+    --root ../fastapi/fastapi \
+    --base 87095aa581bdd0439c68ac0ec8744f1cb6e0b8df \
+    --head 7bcb78d10d818b05791a34b41d6e84f0e8871013 \
+    --html /tmp/fastapi-16076-impact.html
 ```
 
 JSON печатается в stdout, а `--html` дополнительно сохраняет автономный офлайн-отчёт с
@@ -148,8 +160,48 @@ JSON печатается в stdout, а `--html` дополнительно со
 Публичные проверки практического задания 2:
 
 ```bash
+# часть 2.1: отчёт без removed-узлов
 uv run pytest -q -rs checks/test_impact.py -k 'not removed'
+# часть 2.2: отчёт с removed-узлами и BASE-контекстом
+uv run pytest -q -rs checks/test_impact.py -k 'not part1'
 ```
+
+### Свой PR для защиты
+
+Взят слитый PR FastAPI
+[#16071 «Avoid flattening dependencies for body fields»](https://github.com/fastapi/fastapi/pull/16071).
+Он меняет определения в двух Python-файлах пакета: `fastapi/dependencies/utils.py` и
+`fastapi/routing.py`.
+
+- `BASE`: `7ac0f1b541b8df5921b45486a5c72a49965d00af`
+- `HEAD`: `23e4a10434cf61438c4508d94404680bdcd8bf59`
+
+Команда генерации отчёта (из корня этого репозитория при клоне FastAPI в `../fastapi`):
+
+```bash
+uv run repo-map impact \
+    --root ../fastapi/fastapi \
+    --base 7ac0f1b541b8df5921b45486a5c72a49965d00af \
+    --head 23e4a10434cf61438c4508d94404680bdcd8bf59 \
+    --html /tmp/fastapi-16071-impact.html
+```
+
+Найденные связи в отчёте:
+
+- `BASE`: `fastapi.routing._populate_api_route_state` (depth 1, `context`) вызывает
+  удалённую `fastapi.dependencies.utils.get_body_field` (depth 0, `removed`); над ней
+  `fastapi.routing.APIRoute.__init__` и
+  `fastapi.routing._EffectiveRouteContext.from_api_route` (depth 2, `context`).
+- `HEAD`: `fastapi.routing.APIRoute.__init__` (depth 1, `context`) вызывает
+  `fastapi.routing._populate_api_route_state`, которая вызывает изменённую
+  `fastapi.dependencies.utils._get_body_field`; `_populate_api_route_state` также вызывает
+  `fastapi.routing._build_dependant_with_parameterless_dependencies` (depth 1, `context`).
+
+Что проверить в отчёте: `fastapi/routing.py` и `fastapi/dependencies/utils.py` присутствуют
+в узлах, есть `removed`-узел `get_body_field` с snippet из `BASE` (`def get_body_field(`,
+строка 1046) и `context`-узлы глубины 1/2; рёбра не смешивают ревизии; в HTML при выборе
+узла видны статус, файл, строка определения, snippet и полный хеш коммита (`BASE` или
+`HEAD`), а переключатели глубины 1/2 скрывают лишние уровни.
 
 ## Проверки
 
