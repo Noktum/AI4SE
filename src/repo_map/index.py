@@ -19,7 +19,7 @@ from tree_sitter import Node
 
 from repo_map.graph import CallGraph
 from repo_map.model import CallSite, Import, Reference, Resolution, Symbol, SymbolKind
-from repo_map.parser import line_of, node_text, parse_file
+from repo_map.parser import line_of, node_text, parse_bytes
 
 TargetKind = Literal["symbol", "module", "external"]
 BUILTIN_NAMES = frozenset(dir(builtins))
@@ -39,6 +39,13 @@ class RawCall:
     line: int
     scope: str
     shadowed: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class SymbolSpan:
+    symbol: Symbol
+    start_line: int
+    end_line: int
 
 
 def iter_python_files(root: Path) -> Iterator[Path]:
@@ -140,24 +147,72 @@ class RepoIndex:
         self._raw_calls: list[RawCall] = []
         self._call_sites: list[CallSite] = []
         self._references: list[Reference] = []
+        self._spans: dict[str, list[SymbolSpan]] = {}
         self._graph: CallGraph | None = None
 
     @classmethod
     def build(cls, root: Path) -> "RepoIndex":
-        index = cls(root)
-        index._package_names.add(root.name)
+        entries = []
         for path in iter_python_files(root):
-            module = module_name(root, path)
-            file = relative_file(root, path)
-            current = root.name
-            for part in path.relative_to(root).parts[:-1]:
+            entries.append(
+                (
+                    module_name(root, path),
+                    relative_file(root, path),
+                    path.relative_to(root).as_posix(),
+                    path.name == "__init__.py",
+                    path.read_bytes(),
+                )
+            )
+        return cls._build_entries(root.name, entries)
+
+    @classmethod
+    def build_from_snapshot(
+        cls, package_name: str, package_prefix: str, sources: dict[str, bytes]
+    ) -> "RepoIndex":
+        """Build an index from Git blobs keyed by Git-root-relative file paths."""
+        prefix = package_prefix.strip("/")
+        entries = []
+        for file, source in sorted(sources.items()):
+            if prefix:
+                if not file.startswith(f"{prefix}/"):
+                    continue
+                relative = file[len(prefix) + 1 :]
+            else:
+                relative = file
+            if not relative.endswith(".py"):
+                continue
+            parts = relative.split("/")
+            if any(part.startswith(".") or part == "__pycache__" for part in parts):
+                continue
+            module_parts = [package_name, *relative[:-3].split("/")]
+            if module_parts[-1] == "__init__":
+                module_parts.pop()
+            entries.append(
+                (".".join(module_parts), file, relative, relative == "__init__.py", source)
+            )
+        return cls._build_entries(package_name, entries)
+
+    @classmethod
+    def _build_entries(
+        cls,
+        package_name: str,
+        entries: list[tuple[str, str, str, bool, bytes]],
+    ) -> "RepoIndex":
+        index = cls(Path(package_name))
+        index._package_names.add(package_name)
+        for module, file, relative, is_package, source in entries:
+            current = package_name
+            for part in relative.split("/")[:-1]:
                 current = f"{current}.{part}"
                 index._package_names.add(current)
             index._modules.add(module)
-            index._module_is_package[module] = path.name == "__init__.py"
+            index._module_is_package[module] = is_package
             index._module_by_file[file] = module
-            tree = parse_file(path)
-            index._add_symbol(Symbol(module, "module", file, 1), parent=None)
+            tree = parse_bytes(source)
+            module_symbol = Symbol(module, "module", file, 1)
+            index._add_symbol(module_symbol, parent=None)
+            line_count = max(len(source.splitlines()), 1)
+            index._add_span(module_symbol, 1, line_count)
             index._collect_local_names(tree.root_node, index._scope_locals[module])
             index._collect(tree.root_node, module, file)
         for raw in index._raw_calls:
@@ -194,7 +249,7 @@ class RepoIndex:
                     if not _same_node(sibling, definition):
                         self._collect(sibling, scope, file, shadowed)
                 if definition is not None:
-                    self._collect_definition(definition, scope, file)
+                    self._collect_definition(definition, scope, file, child)
             elif child.type in ("function_definition", "class_definition"):
                 self._collect_definition(child, scope, file)
             elif child.type in ("import_statement", "import_from_statement"):
@@ -252,6 +307,11 @@ class RepoIndex:
         if module_scope != scope:
             self._patched_attributes.setdefault(module_scope, set()).add(chain)
 
+    def _add_span(self, symbol: Symbol, start_line: int, end_line: int) -> None:
+        self._spans.setdefault(symbol.qualified_name, []).append(
+            SymbolSpan(symbol, start_line, max(end_line, start_line))
+        )
+
     @staticmethod
     def _decorated_definition(node: Node) -> Node | None:
         for child in node.named_children:
@@ -259,7 +319,9 @@ class RepoIndex:
                 return child
         return None
 
-    def _collect_definition(self, node: Node, scope: str, file: str) -> None:
+    def _collect_definition(
+        self, node: Node, scope: str, file: str, span_node: Node | None = None
+    ) -> None:
         name_node = node.child_by_field_name("name")
         if name_node is None:
             return
@@ -279,6 +341,8 @@ class RepoIndex:
             is_async=node.type == "function_definition" and _is_async_function(node),
         )
         self._add_symbol(symbol, parent=scope)
+        outer_node = span_node if span_node is not None else node
+        self._add_span(symbol, line_of(outer_node), node.end_point.row + 1)
 
         body = node.child_by_field_name("body")
         child_scope = "class" if node.type == "class_definition" else kind
@@ -638,6 +702,14 @@ class RepoIndex:
     def definitions(self, qualified_name: str) -> list[Symbol]:
         """Usually one symbol; several if the name is defined in both branches of an `if`."""
         return list(self._symbols.get(qualified_name, []))
+
+    def definition_spans(self) -> list[SymbolSpan]:
+        return [span for spans in self._spans.values() for span in spans]
+
+    def caller_names(self, qualified_name: str) -> list[str]:
+        if self._graph is None:
+            return []
+        return self._graph.callers(qualified_name)
 
     def references(self, qualified_name: str) -> list[Reference]:
         return [reference for reference in self._references if reference.target == qualified_name]

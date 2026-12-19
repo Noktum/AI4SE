@@ -127,6 +127,30 @@ alias или re-export. Причина unresolved (`reason`) — коротка�
 `dynamic receiver`, `not defined in class`, `unknown name`, `module is not callable`,
 `monkey patched`.
 
+## Impact-отчёт
+
+Команда `impact` сравнивает два коммита Git и показывает изменения определений пакета
+вместе с вызывающими их функциями (глубина 1 и 2 по приближенному call graph):
+
+```bash
+uv run repo-map impact \
+    --root ../fastapi/fastapi \
+    --base 6ab68c62b86c5d222659a37cb2abbd4a52136a94 \
+    --head 08dad5c69fbeac83616226b4d56b6c79b8683767 \
+    --html /tmp/fastapi-impact.html
+```
+
+JSON печатается в stdout, а `--html` дополнительно сохраняет автономный офлайн-отчёт с
+подписями статусов (`added`, `modified`, `removed`, `context`), переключателем глубины
+1/2, выбором узла и его snippet. `BASE` и `HEAD` могут быть любыми Git-ревизиями; код
+возврата `1` означает ошибку Git/записи HTML, `2` — неверные аргументы или путь `--root`.
+
+Публичные проверки практического задания 2:
+
+```bash
+uv run pytest -q -rs checks/test_impact.py -k 'not removed'
+```
+
 ## Проверки
 
 ```bash
@@ -136,7 +160,7 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-Свои тесты лежат в `tests/test_rules.py` и `tests/test_fix_queries.py`; fixture
-`tests/fixtures/rules_pkg/` покрывает обязательные правила разрешения имен и случаи,
-которые должны остаться unresolved. `tests/fixtures/ns_pkg/` проверяет импорты в пакете
-без `__init__.py`.
+Свои тесты лежат в `tests/test_rules.py`, `tests/test_fix_queries.py` и
+`tests/test_impact_report.py`; fixture `tests/fixtures/rules_pkg/` покрывает обязательные
+правила разрешения имен и случаи, которые должны остаться unresolved.
+`tests/fixtures/ns_pkg/` проверяет импорты в пакете без `__init__.py`.

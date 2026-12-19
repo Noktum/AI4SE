@@ -109,6 +109,15 @@ def run_path(index: RepoIndex, args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def run_impact(args: argparse.Namespace) -> dict[str, Any]:
+    from repo_map.impact import build_impact_report, write_html_report
+
+    data = build_impact_report(args.root, args.base, args.head)
+    if args.html is not None:
+        write_html_report(data, args.html)
+    return data
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -141,12 +150,39 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("target")
     command.set_defaults(run=run_path)
 
+    command = commands.add_parser(
+        "impact",
+        help="map a Git diff to changed definitions and their callers",
+    )
+    command.add_argument(
+        "--root", type=Path, required=True, help="package directory (or path in a commit)"
+    )
+    command.add_argument("--base", required=True, help="base Git revision")
+    command.add_argument("--head", required=True, help="head Git revision")
+    command.add_argument("--html", type=Path, default=None, help="write a standalone HTML report")
+    command.set_defaults(run=None, impact=True)
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "impact", False):
+        from repo_map.impact import ImpactError, ImpactUsageError
+
+        try:
+            result = run_impact(args)
+        except ImpactUsageError as error:
+            print(f"repo-map: {error}", file=sys.stderr)
+            return 2
+        except ImpactError as error:
+            print(f"repo-map: {error}", file=sys.stderr)
+            return 1
+        json.dump(result, sys.stdout, indent=2)
+        print()
+        return 0
+
     if not args.root.is_dir():
         parser.error(f"--root is not a directory: {args.root}")
 
